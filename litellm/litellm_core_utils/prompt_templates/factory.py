@@ -130,6 +130,27 @@ DEFAULT_ASSISTANT_CONTINUE_MESSAGE: Final = ChatCompletionAssistantMessage(
 )  # similar to autogen. Only used if `litellm.modify_params=True`.
 
 
+def _system_merged_into(
+    system_content: object, next_content: object
+) -> str | list[ChatCompletionTextObject]:  # mutable-ok: message content is a list in the API
+    """Strings join with a space; block lists (or a mix) concatenate as text blocks."""
+    if isinstance(system_content, str) and isinstance(next_content, str):
+        return system_content + " " + next_content
+    return [*_as_text_blocks(system_content), *_as_text_blocks(next_content)]
+
+
+def _as_text_blocks(content: object) -> tuple[ChatCompletionTextObject, ...]:
+    if isinstance(content, list):
+        return tuple(content)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]  # untyped list
+    if content is None:
+        return ()
+    block: Final[ChatCompletionTextObject] = {
+        "type": "text",
+        "text": content if isinstance(content, str) else str(content),
+    }
+    return (block,)
+
+
 def map_system_message_pt(messages: list) -> list:
     """
     Convert 'system' message to 'user' message if provider doesn't support 'system' role.
@@ -149,7 +170,7 @@ def map_system_message_pt(messages: list) -> list:
                 next_role = next_m["role"]
                 if next_role == "user" or next_role == "assistant":  # Next message is a user or assistant message
                     # Merge system prompt into the next message
-                    next_m["content"] = m["content"] + " " + next_m["content"]
+                    next_m["content"] = _system_merged_into(m["content"], next_m["content"])  # pyright: ignore[reportUnknownArgumentType]  # untyped messages
                 elif next_role == "system":  # Next message is a system message
                     # Append a user message instead of the system message
                     new_message = {"role": "user", "content": m["content"]}
