@@ -1,10 +1,14 @@
 import json
+from collections.abc import Mapping
+from copy import deepcopy
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+import respx
 
+import litellm
 from litellm.llms.hosted_vllm.count_tokens.token_counter import (
     TOKENIZER_TYPE,
     HostedVLLMTokenCounter,
@@ -204,6 +208,62 @@ def test_chat_request_for_tokenize_does_not_mutate_the_caller_messages() -> None
     chat_request_for_tokenize("qwen", openai_messages, None, system=None)
 
     assert json.dumps(openai_messages, sort_keys=True) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_options",
+    (
+        {"chat_template_kwargs": {"enable_thinking": False}},
+        {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+        {"add_generation_prompt": False, "continue_final_message": True},
+        {"mm_processor_kwargs": {"min_pixels": 1024}},
+    ),
+)
+async def test_counting_uses_the_same_configured_input_as_completion(
+    respx_mock: respx.MockRouter, provider_options: Mapping[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    params: Final = {
+        "model": "hosted_vllm/qwen",
+        "api_base": "https://vllm.example/v1",
+        "api_key": "test-provider-key",
+        **provider_options,
+    }
+    messages: Final = [{"role": "user", "content": "Count rows"}]
+    tools: Final = [
+        {
+            "type": "function",
+            "function": {
+                "name": "rows",
+                "strict": True,
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+        }
+    ]
+    completion: Final = respx_mock.post("https://vllm.example/v1/chat/completions").respond(
+        200,
+        json={
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "5"}}],
+        },
+    )
+    counted: Final = respx_mock.post("https://vllm.example/tokenize").respond(
+        200, json={"count": 80, "max_model_len": 4096}
+    )
+
+    await litellm.acompletion(**deepcopy(params), messages=deepcopy(messages), tools=deepcopy(tools))
+    await HostedVLLMTokenCounter().count_tokens(
+        model_to_use="qwen", messages=messages, contents=None, deployment={"litellm_params": params}, tools=tools
+    )
+
+    assert json.loads(counted.calls.last.request.content) == {
+        "add_generation_prompt": True,
+        **json.loads(completion.calls.last.request.content),
+    }
 
 
 @pytest.mark.asyncio

@@ -3823,6 +3823,9 @@ def _none_when_invalid(value: object, handler: ValidatorFunctionWrapHandler) -> 
 
 
 class TokenCountRequest(LiteLLMPydanticObjectBase):
+    model_config = ConfigDict(extra="allow", frozen=True)
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # mutable-ok: Pydantic needs dict extras
+
     model: str
     prompt: str | None = None
     messages: list[dict[Any, Any]] | None = None

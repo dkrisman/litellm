@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from types import MappingProxyType
 from typing import Final, cast  # noqa: TID251  # httpx json() is untyped; fields are checked one by one
@@ -91,6 +91,8 @@ def chat_request_for_tokenize(
     system: object,
     *,
     request_model: str | None = None,
+    litellm_params: Mapping[str, object] = _EMPTY_FIELDS,
+    chat_params: Mapping[str, JsonValue] = MappingProxyType({}),
 ) -> Mapping[str, object]:
     """The ``/tokenize`` body for ``messages``: what the chat completion path would send.
 
@@ -104,8 +106,14 @@ def chat_request_for_tokenize(
         LiteLLMAnthropicMessagesAdapter,
     )
     from litellm.llms.hosted_vllm.chat.transformation import HostedVLLMChatConfig
+    from litellm.router_rust.invoke.shaping import merge_tools_from_deployment
     from litellm.types.llms.anthropic import AnthropicMessagesRequest
     from litellm.types.llms.openai import AllMessageValues
+    from litellm.utils import (
+        get_non_default_completion_params,
+        get_non_default_params,  # pyright: ignore[reportUnknownVariableType]  # legacy helper has untyped dict annotations
+        get_optional_params,  # pyright: ignore[reportUnknownVariableType]  # legacy mapper has partially untyped parameters
+    )
 
     if is_anthropic_shaped(messages, system):
         anthropic_request: Final = cast(  # cast-ok: raw Anthropic-shaped request dicts from the count endpoint
@@ -137,25 +145,39 @@ def chat_request_for_tokenize(
             tuple(tools) if tools else None,
         )
     )
+    request_options: Final[dict[str, object]] = deepcopy(  # mutable-ok: router tool merging updates this dict in place
+        {**chat_params, "tools": chat_tools}
+    )
+    merge_tools_from_deployment(litellm_params, request_options, _EMPTY_FIELDS)
+    params: Final = {**litellm_params, **request_options}
+    optional_params: Final = _FIELDS.validate_python(
+        cast(Callable[..., object], get_optional_params)(  # cast-ok: legacy mapper accepts dynamic completion kwargs
+            **{
+                "stream": None,
+                **_FIELDS.validate_python(get_non_default_params(dict(params))),
+                **get_non_default_completion_params(params),
+                "model": model,
+                "custom_llm_provider": LlmProviders.HOSTED_VLLM.value,
+                "messages": deepcopy(list(chat_messages)),
+            }
+        )
+    )
     chat_request: Final = _FIELDS.validate_python(
         HostedVLLMChatConfig().transform_request(  # pyright: ignore[reportUnknownMemberType]  # upstream transform's signature is partially untyped
             # deepcopy: the transform mutates message dicts in place; counting must not
             # change the caller's request (the local-tokenizer fallback counts it next).
             model=model,
             messages=deepcopy(list(chat_messages)),
-            optional_params={},
-            litellm_params={},
+            optional_params={key: value for key, value in optional_params.items() if key != "extra_body"},
+            litellm_params=dict(litellm_params),
             headers={},
         )
     )
-    body: Final[dict[str, object]] = {  # mutable-ok: JSON request body, sent once
-        "model": model,
-        "messages": chat_request.get("messages"),
+    return {
         "add_generation_prompt": True,
+        **chat_request,
+        **_FIELDS.validate_python(optional_params.get("extra_body") or {}),
     }
-    if isinstance(chat_tools, Sequence) and chat_tools:
-        body["tools"] = list(chat_tools)  # pyright: ignore[reportUnknownArgumentType]  # tool dicts pass through to JSON untouched
-    return body
 
 
 class HostedVLLMTokenCounter(BaseTokenCounter):
@@ -193,7 +215,14 @@ class HostedVLLMTokenCounter(BaseTokenCounter):
             # The sync message transform can fetch user-supplied file URLs
             # (_handle_pdf_url); a worker thread keeps that off the event loop.
             body: Final = await asyncio.to_thread(
-                chat_request_for_tokenize, model_to_use, messages, tools, system, request_model=request_model or None
+                chat_request_for_tokenize,
+                model_to_use,
+                messages,
+                tools,
+                system,
+                request_model=request_model or None,
+                litellm_params=params,
+                chat_params=chat_params,
             )
             client: Final = get_async_httpx_client(llm_provider=LlmProviders.HOSTED_VLLM)
             response: Final[httpx.Response] = await client.post(  # pyright: ignore[reportUnknownMemberType]  # upstream client helper is partially untyped

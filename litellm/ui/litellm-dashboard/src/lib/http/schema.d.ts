@@ -53562,6 +53562,8 @@ export interface components {
                 [key: string]: unknown;
             }[] | null;
             web_search_options?: components["schemas"]["JsonValue"];
+        } & {
+            [key: string]: components["schemas"]["JsonValue"];
         };
         /** TokenCountResponse */
         TokenCountResponse: {

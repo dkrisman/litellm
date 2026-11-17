@@ -16885,7 +16885,9 @@ async def _count_request_tokens(
                 messages_format=messages_format,
                 output_format=output_format,
                 context_management=None if edited_request is not None else context_edits,
-                chat_params=chat_params,
+                chat_params=MappingProxyType({**(request.__pydantic_extra__ or {}), **chat_params})
+                if chat_count is None
+                else chat_params,
                 count_options=forwarded_count_options,
             ),
             model_to_use=model_to_use,

@@ -111,6 +111,59 @@ from litellm.utils import _HUGGINGFACE_TOKENIZER_LOAD_OUTCOMES
 from tests.unit.proxy.router_entry_point_stubs import route_entry_points_to_stubs
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_options",
+    (
+        {"chat_template_kwargs": {"enable_thinking": True}},
+        {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
+    ),
+)
+async def test_vllm_count_preserves_request_template_overrides(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    request_options: Mapping[str, JsonValue],
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": "counted",
+                "litellm_params": {
+                    "model": "hosted_vllm/qwen",
+                    "api_base": "https://vllm.example/v1",
+                    "api_key": "test-provider-key",
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+            }
+        ]
+    )
+    monkeypatch.setattr(litellm.proxy.proxy_server, "llm_router", router)
+    completion: Final = respx_mock.post("https://vllm.example/v1/chat/completions").respond(
+        200,
+        json={
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "5"}}],
+        },
+    )
+    counted: Final = respx_mock.post("https://vllm.example/tokenize").respond(
+        200, json={"count": 80, "max_model_len": 4096}
+    )
+    body: Final = {"model": "counted", "messages": [{"role": "user", "content": "Count rows"}], **request_options}
+
+    await router.acompletion(**body, stream=None)
+    result: Final = await count_request_tokens(request=TokenCountRequest.model_validate(body), call_endpoint=True)
+
+    assert result.count_source == "provider"
+    assert json.loads(counted.calls.last.request.content) == {
+        "add_generation_prompt": True,
+        **json.loads(completion.calls.last.request.content),
+    }
+
+
 def _hugging_face_offline() -> NoReturn:
     raise OSError("unit tests never download the Kimi K3 tokenizer")
 
