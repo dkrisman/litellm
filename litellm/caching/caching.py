@@ -297,6 +297,15 @@ def _format_fragments(value: object) -> Iterator[str]:
     yield from _repr_fragments(value, _ids_to_walk(value, _NO_IDS, 0), _NO_IDS, 0)
 
 
+def _reasoning_transport_fragments(kwargs: Mapping[str, object]) -> Iterator[str]:
+    """Key the non-default reasoning-history transports: they change the provider request."""
+    nested_params: Final = as_str_mapping(kwargs.get("litellm_params")) or MappingProxyType({})
+    if kwargs.get("forward_reasoning_content", nested_params.get("forward_reasoning_content")) is False:
+        yield "forward_reasoning_content: False"
+    if kwargs.get("reasoning_content_field", nested_params.get("reasoning_content_field")) == "reasoning":
+        yield "reasoning_content_field: reasoning"
+
+
 def _hash_cache_key_fragments(fragments: Iterable[str]) -> str:
     digest: Final = hashlib.sha256()
     for fragment in fragments:
@@ -805,6 +814,7 @@ class Cache:
             yield f"reasoning_summary: {reasoning_summary}"
         if not embeds_thought_signature_in_tool_call_id(kwargs):
             yield "thought_signature_in_tool_call_id: False"
+        yield from _reasoning_transport_fragments(kwargs)
 
     def _get_param_value(
         self,

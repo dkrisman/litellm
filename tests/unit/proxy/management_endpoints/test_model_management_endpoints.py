@@ -12784,3 +12784,76 @@ async def test_rename_judged_on_the_locked_row_not_the_stale_read(monkeypatch: p
         ):
             pytest.fail("a stale write reached the table")
     assert exc_info.value.status_code == 409
+
+
+@pytest.mark.parametrize("field", [None, "reasoning_content", "reasoning"])
+@pytest.mark.parametrize("forward", [None, False, True])
+def test_model_patch_preserves_reasoning_field_unless_explicit(field, forward, monkeypatch):
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_value_helper
+    from litellm.proxy.management_endpoints.model_management_endpoints import update_db_model
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-test-reasoning-field")
+    deployment = Deployment(
+        model_name="reasoning-test",
+        litellm_params=LiteLLM_Params(
+            model="openai/reasoning-test", reasoning_content_field="reasoning", forward_reasoning_content=True
+        ),
+        model_info=ModelInfo(id="reasoning-row"),
+    )
+    params = updateLiteLLMParams(
+        **({"tpm": 123} if field is None and forward is None else {}),
+        **({} if field is None else {"reasoning_content_field": field}),
+        **({} if forward is None else {"forward_reasoning_content": forward}),
+    )
+    if forward is None:
+        assert "forward_reasoning_content" not in params.model_dump(exclude_none=True)
+    if field is None:
+        assert "reasoning_content_field" not in params.model_dump(exclude_none=True)
+    result = update_db_model(db_model=deployment, updated_patch=updateDeployment(litellm_params=params))
+    stored = json.loads(result["litellm_params"])
+    if field is None and forward is None:
+        assert stored["tpm"] == 123
+    assert stored["forward_reasoning_content"] is (True if forward is None else forward)
+    assert (
+        stored["reasoning_content_field"]
+        if field is None
+        else decrypt_value_helper(value=stored["reasoning_content_field"], key="reasoning_content_field")
+    ) == (field or "reasoning")
+    assert deployment.litellm_params.reasoning_content_field == "reasoning"
+    assert deployment.litellm_params.forward_reasoning_content is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+async def test_reasoning_field_encrypted_db_round_trip(field, monkeypatch):
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_value_helper
+    from litellm.proxy.management_endpoints.model_management_endpoints import get_db_model, update_db_model
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-test-reasoning-field")
+    initial = Deployment(
+        model_name="reasoning-test",
+        litellm_params=LiteLLM_Params(model="openai/reasoning-test", forward_reasoning_content=True),
+        model_info=ModelInfo(id="reasoning-row"),
+    )
+    first = update_db_model(
+        db_model=initial,
+        updated_patch=updateDeployment(litellm_params=updateLiteLLMParams(reasoning_content_field=field)),
+    )
+    encrypted = json.loads(first["litellm_params"])
+    assert encrypted["reasoning_content_field"] != field
+    raw = {"model_name": first["model_name"], "litellm_params": encrypted, "model_info": {"id": "reasoning-row"}}
+    deployment = Deployment(**raw)
+    assert deployment.litellm_params.reasoning_content_field == encrypted["reasoning_content_field"]
+    row = MagicMock()
+    row.model_dump.return_value = raw
+    prisma = MagicMock()
+    prisma.db.litellm_proxymodeltable.find_unique = AsyncMock(return_value=row)
+    loaded = await get_db_model("reasoning-row", prisma)
+    assert loaded.litellm_params.reasoning_content_field == encrypted["reasoning_content_field"]
+    second = update_db_model(
+        db_model=loaded, updated_patch=updateDeployment(litellm_params=updateLiteLLMParams(tpm=123))
+    )
+    stored = json.loads(second["litellm_params"])
+    assert stored["reasoning_content_field"] == encrypted["reasoning_content_field"]
+    assert stored["forward_reasoning_content"] is True
+    assert decrypt_value_helper(stored["reasoning_content_field"], key="reasoning_content_field") == field

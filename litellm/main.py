@@ -104,6 +104,8 @@ from litellm.litellm_core_utils.get_litellm_params import (
     AWS_CREDENTIAL_KWARGS_KEYS,
     OAUTH_TOKEN_EXCHANGE_KWARGS_KEYS,
     PROVIDER_AFFINITY_HEADER_KWARG_KEY,
+    # read in completion()'s litellm_params block, which basedpyright treats as unreachable (neighbors flagged too)
+    REASONING_TRANSPORT_KWARGS_KEYS,  # pyright: ignore[reportUnusedImport]  # see above
     SUPPLEMENTAL_KWARGS_KEYS,
     InvalidControlOption,
     parse_control_options,
@@ -6739,6 +6741,7 @@ def completion(
                     "thought_signature_in_tool_call_id",
                     "responses_api_version",
                     "allowed_openai_params",
+                    *REASONING_TRANSPORT_KWARGS_KEYS,
                 )
                 if key in kwargs
             },

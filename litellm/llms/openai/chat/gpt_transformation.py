@@ -58,6 +58,10 @@ from litellm.litellm_core_utils.prompt_templates.prompt_cache_breakpoint_utils i
     with_only_content_part_prompt_cache_breakpoints,
     without_prompt_cache_breakpoints,
 )
+from litellm.litellm_core_utils.reasoning_content_utils import (
+    normalize_reasoning_content,
+    should_normalize_reasoning_content,
+)
 from litellm.litellm_core_utils.url_utils import join_api_base
 from litellm.llms.base_llm.base_model_iterator import BaseModelResponseIterator
 from litellm.llms.base_llm.base_utils import (
@@ -210,6 +214,13 @@ def _prompt_cache_options(optional_params: Mapping[str, object]) -> object | Non
     except ValidationError:
         return None
     return extra_body.get("prompt_cache_options")
+
+
+def _normalizes_openai_reasoning(litellm_params: Mapping[str, object], model: str) -> bool:
+    """The openai provider renames reasoning history only when the deployment opts in."""
+    return litellm_params.get("custom_llm_provider") == "openai" and should_normalize_reasoning_content(
+        litellm_params.get("reasoning_content_field"), model=model, provider="openai"
+    )
 
 
 class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
@@ -721,10 +732,15 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         Returns:
             dict: The transformed request. Sent as the body of the API call.
         """
+        request_messages: Final = (
+            normalize_reasoning_content(messages)
+            if _normalizes_openai_reasoning(litellm_params, model)  # pyright: ignore[reportUnknownArgumentType]  # bare-dict base
+            else messages
+        )
         transformed_messages, tools = self._messages_and_tools_in_cache_mark_dialect(
             model=model,
             messages=self._transform_messages(
-                messages=self._prompt_cache_ordered_messages(messages, litellm_params), model=model
+                messages=self._prompt_cache_ordered_messages(request_messages, litellm_params), model=model
             ),
             tools=optional_params.get("tools", []),
             prompt_cache_options=_prompt_cache_options(optional_params),

@@ -3088,3 +3088,91 @@ def test_a_sync_cache_hit_returns_the_same_body_and_keeps_the_recorded_model_pre
     assert prefixed.model_dump() == unprefixed.model_dump()
     assert prefixed._hidden_params.get(LITELLM_MODEL_PREFIX_HIDDEN_PARAM) == "databricks/"
     assert LITELLM_MODEL_PREFIX_HIDDEN_PARAM not in unprefixed._hidden_params
+
+
+@pytest.mark.parametrize("semantic", [False, True])
+def test_reasoning_forwarding_cache_scope_preserves_groups_namespace_and_tenant(semantic):
+    cache = _semantic_cache(namespace="reasoning-test") if semantic else Cache(type="local", namespace="reasoning-test")
+
+    def key(alias="first", tenant="tenant-a", namespace="reasoning-test", nested=False, forward=None, prompt="hi"):
+        return cache.get_cache_key(
+            model="hosted_vllm/reasoning-test",
+            messages=[{"role": "user", "content": prompt}],
+            metadata={"model_group": alias, "caching_groups": [("first", "second")], "user_api_key": tenant},
+            cache={"namespace": namespace},
+            **(
+                {"litellm_params": {"forward_reasoning_content": forward}}
+                if nested
+                else {"forward_reasoning_content": forward}
+            ),
+        )
+
+    default = key()
+    disabled = key(forward=False)
+    assert default == key(forward=True) == key(nested=True, forward=True)
+    assert disabled != default
+    assert disabled == key(nested=True, forward=False) == key(alias="second", forward=False)
+    assert disabled.startswith("reasoning-test:")
+    assert disabled != key(namespace="other-namespace", forward=False)
+    if semantic:
+        assert disabled != key(tenant="tenant-b", forward=False)
+        assert disabled == key(prompt="hello", forward=False)
+    else:
+        assert disabled != key(prompt="hello", forward=False)
+
+
+def test_reasoning_forwarding_cache_key_preserves_legacy_disabled_key_and_top_level_precedence():
+    cache = Cache(type="local", namespace="reasoning-cache-test")
+    request = {"model": "hosted_vllm/reasoning-test", "messages": [{"role": "user", "content": "hi"}]}
+    legacy = "reasoning-cache-test:fca1120c8360f4b9ca0cd9b52f981f290a6eec25a8c6256033a81edcc713618c"
+    assert cache.get_cache_key(**request) == legacy
+    assert cache.get_cache_key(**request, forward_reasoning_content=True) == legacy
+    assert (
+        cache.get_cache_key(
+            **request, forward_reasoning_content=True, litellm_params={"forward_reasoning_content": False}
+        )
+        == legacy
+    )
+    assert cache.get_cache_key(**request, litellm_params={"forward_reasoning_content": False}) != legacy
+
+
+@pytest.mark.parametrize("semantic", [False, True])
+@pytest.mark.parametrize("provider", ["hosted_vllm", "openai"])
+def test_reasoning_field_cache_identity(semantic: bool, provider: str):
+    cache = _semantic_cache(namespace="history-field") if semantic else Cache(type="local", namespace="history-field")
+    request = {
+        "model": f"{provider}/reasoning-test",
+        "messages": [{"role": "user", "content": "hi"}],
+        "metadata": {"model_group": "first", "caching_groups": [("first", "second")], "user_api_key": "tenant-a"},
+    }
+    legacy = cache.get_cache_key(**request)
+    assert cache.get_cache_key(**request, reasoning_content_field="reasoning_content") == legacy
+    assert cache.get_cache_key(**request, litellm_params={"reasoning_content_field": "reasoning_content"}) == legacy
+    normalized = cache.get_cache_key(**request, reasoning_content_field="reasoning")
+    assert normalized != legacy
+    assert normalized == cache.get_cache_key(**request, litellm_params={"reasoning_content_field": "reasoning"})
+    assert normalized == cache.get_cache_key(
+        **request, reasoning_content_field="reasoning", forward_reasoning_content=True
+    )
+    assert normalized != cache.get_cache_key(
+        **request, reasoning_content_field="reasoning", forward_reasoning_content=False
+    )
+    assert (
+        cache.get_cache_key(
+            **request,
+            reasoning_content_field="reasoning_content",
+            litellm_params={"reasoning_content_field": "reasoning"},
+        )
+        == legacy
+    )
+    assert normalized == cache.get_cache_key(
+        **{**request, "metadata": {**request["metadata"], "model_group": "second"}}, reasoning_content_field="reasoning"
+    )
+    assert normalized != cache.get_cache_key(
+        **request, reasoning_content_field="reasoning", cache={"namespace": "other"}
+    )
+    if semantic:
+        assert normalized != cache.get_cache_key(
+            **{**request, "metadata": {**request["metadata"], "user_api_key": "tenant-b"}},
+            reasoning_content_field="reasoning",
+        )

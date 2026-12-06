@@ -298,3 +298,26 @@ async def test_count_tokens_builds_the_body_off_the_event_loop() -> None:
 
     assert result is not None and result.total_tokens == 7
     assert seen and seen[0] is not loop_thread
+
+
+def test_tokenize_body_honors_reasoning_transport_params():
+    """With reasoning_content_field=reasoning the count renders prior reasoning
+    under the template's field, exactly as the completion path does."""
+    messages: Final = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1", "reasoning_content": "prior reasoning"},
+        {"role": "user", "content": "q2"},
+    ]
+    renamed: Final = chat_request_for_tokenize(
+        "qwen", messages, None, system=None, litellm_params={"reasoning_content_field": "reasoning"}
+    )
+    assert renamed["messages"][1]["reasoning"] == "prior reasoning"
+    assert "reasoning_content" not in renamed["messages"][1]
+
+    default: Final = chat_request_for_tokenize("qwen", messages, None, system=None)
+    assert default["messages"][1]["reasoning_content"] == "prior reasoning"
+
+    dropped: Final = chat_request_for_tokenize(
+        "qwen", messages, None, system=None, litellm_params={"forward_reasoning_content": False}
+    )
+    assert "reasoning_content" not in dropped["messages"][1]
